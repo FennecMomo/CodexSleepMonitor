@@ -1,4 +1,5 @@
-import math
+import math, json
+from Guard import Watch
 from PySide6.QtWidgets import QSystemTrayIcon, QMenu
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QPen
 from concurrent.futures import ThreadPoolExecutor
@@ -8,6 +9,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QVBoxLayout,
     QHBoxLayout, QPushButton, QSpinBox, QFrame, QProgressBar)
 
 config = base/'interval.txt'
+policy = base/'policy.json'
 style = """
 QWidget {color:#203850;font: 15px "Microsoft YaHei UI"}
 QWidget#window {background:qlineargradient(x2:0.4,y2:1,stop:0 #fafcff,stop:1 #e6eff5)}
@@ -24,6 +26,9 @@ background:qlineargradient(y2:1,stop:0 white,stop:1 #e6eff7)}
 QPushButton:hover,QSpinBox:hover,QSpinBox:focus {border-color:#16857d;background:qlineargradient(y2:1,stop:0 white,stop:1 #d3f4ec)}
 QPushButton:pressed {background:qlineargradient(y2:1,stop:0 #bbd9da,stop:1 #e1f4f3)}
 QPushButton:disabled {color:#8296a6;background:qlineargradient(y2:1,stop:0 #eef2f6,stop:1 #e4e9ef)}
+QPushButton:checked {color:#075a56;background:qlineargradient(y2:1,stop:0 #dcf7f1,stop:1 #bfe4df)}
+QPushButton:checked:hover {background:qlineargradient(y2:1,stop:0 #cbf2ea,stop:1 #93dace)}
+QPushButton:checked:pressed {background:qlineargradient(y2:1,stop:0 #8bc9c2,stop:1 #c0ece6)}
 #primary {color:white;border-color:#10736c;background:qlineargradient(y2:1,stop:0 #13877c,stop:1 #09665f)}
 #primary:hover {background:qlineargradient(y2:1,stop:0 #1b9c8d,stop:1 #08766b)}
 #primary:pressed {background:qlineargradient(y2:1,stop:0 #064e4a,stop:1 #117269)}
@@ -80,6 +85,25 @@ class Window(QWidget):
             button.setFixedWidth(40)
             button.clicked.connect(fn)
         row(layout,label('检查间隔'),None,self.minus,self.interval,self.plus,label('分钟'))
+        self.watch=None
+        try:
+            mode,errors=json.loads(policy.read_text())
+            if type(mode)!=int or mode not in range(3) or type(errors)!=bool:
+                raise ValueError()
+        except (ValueError,TypeError,OSError):
+            mode,errors=0,True
+        self.mode=mode
+        self.answer=QPushButton()
+        self.answer.clicked.connect(self.cycle)
+        self.errors=QPushButton()
+        self.errors.setCheckable(True)
+        self.errors.setChecked(errors)
+        self.errors.clicked.connect(self.save_policy)
+        row(layout,label('遇到普通提问'),None,self.answer)
+        row(layout,label('会话报错或连续重试 3 组 5/5'),None,self.errors)
+        self.link=label('')
+        layout.addWidget(self.link)
+        self.policy_labels()
         self.last=label('上次检查   —')
         self.busy=label('待处理会话   —')
         row(layout,self.last,None,self.busy)
@@ -97,9 +121,40 @@ class Window(QWidget):
         self.pool=ThreadPoolExecutor(1)
         self.timer=QTimer(self)
 
+        self.timer.timeout.connect(self.link_status)
         self.timer.start(200)
         self.controls()
         self.setFixedSize(max(440,self.sizeHint().width()),self.sizeHint().height())
+
+    def policy_labels(self):
+        self.answer.setText(('暂缓，后续处理','你自己看着办','不自动回复')[self.mode]+'  ⇄')
+        self.errors.setText('自动停止' if self.errors.isChecked() else '不停止')
+        self.link_status()
+
+    def link_status(self):
+        text=self.watch.status if self.watch else ('会话控制已关闭' if self.mode==2 and not self.errors.isChecked() else '会话控制需连接实时 Codex')
+        if text!=self.link.text():
+            self.link.setText(text)
+            if self.watch: log(text)
+
+    def cycle(self):
+        self.mode=(self.mode+1)%3
+        self.save_policy()
+
+    def save_policy(self):
+        self.control()
+        self.policy_labels()
+        try: policy.write_text(json.dumps([self.mode,self.errors.isChecked()]))
+        except OSError: self.info.setText('会话设置未能保存')
+
+    def control(self):
+        if self.watch:
+            self.watch.cancel.set()
+            self.watch=None
+        if self.running and (self.mode!=2 or self.errors.isChecked()):
+            self.watch=Watch(self.mode,self.errors.isChecked())
+            self.watch.start()
+        self.link_status()
 
     def show_log(self):
         logfile.touch()
@@ -134,6 +189,7 @@ class Window(QWidget):
 
     def switch(self):
         self.running=not self.running
+        self.control()
         self.toggle.setText('停止监控' if self.running else '开始监控')
         if self.running:
             self.count.setText('0')
@@ -245,6 +301,7 @@ class Window(QWidget):
         tip=f'Codex 自动休眠 · {self.status.text()}\n本轮检查 {self.count.text()} 次'
         if self.running:
             tip+=f'\n{self.caption.text()} {self.clock.text()}'
+            tip+='\n'+self.link.text()
         if self.tray.toolTip()!=tip:
             self.tray.setToolTip(tip)
 

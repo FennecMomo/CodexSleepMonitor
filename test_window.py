@@ -7,6 +7,8 @@ from PySide6.QtGui import QEnterEvent
 app=a.QApplication([])
 with tempfile.TemporaryDirectory() as temp:
     a.config=pathlib.Path(temp)/'interval.txt'
+    a.policy=pathlib.Path(temp)/'policy.json'
+    a.Watch.start=lambda self: setattr(self,'status','未连接共享服务，仅监控休眠')
     a.log=lambda msg: None
     hits=[]
     a.hibernate=lambda: hits.append(True)
@@ -35,7 +37,7 @@ with tempfile.TemporaryDirectory() as temp:
     QTest.qWait(1500)
     assert w.clock.text().startswith('19:')
     shot('on')
-    for b in (w.minus,w.plus,w.now,w.toggle,w.logs):
+    for b in (w.answer,w.errors,w.minus,w.plus,w.now,w.toggle,w.logs):
         QTest.mouseMove(b,b.rect().center())
         pos=QPointF(b.rect().center())
         app.sendEvent(b,QEnterEvent(pos,pos,pos))
@@ -48,6 +50,15 @@ with tempfile.TemporaryDirectory() as temp:
         QTest.mouseMove(w,QPoint(5,5))
         app.sendEvent(b,QEvent(QEvent.Leave))
         assert not b.isDown() and not b.underMouse()
+    w.answer.click()
+    w.errors.click()
+    shot('changed')
+    assert w.mode==1 and not w.errors.isChecked()
+    w.answer.click()
+    assert w.watch is None
+    w.answer.click()
+    w.errors.click()
+    assert w.watch and w.errors.isChecked()
     w.interval.setFocus()
     w.interval.selectAll()
     QTest.keyClicks(w.interval,'1')

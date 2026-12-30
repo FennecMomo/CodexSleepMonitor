@@ -24,7 +24,7 @@ def db(file):
     return sqlite3.connect((home/file).as_uri()+'?mode=ro',uri=True)
 
 markers = re.compile(rb'"type":"(task_started|task_complete|turn_aborted|user_message)"')
-def last_event(path):
+def last_event(path,tid=None):
     with open(path,'rb') as fh:
         end = fh.seek(0,2)
         tail = b''
@@ -40,7 +40,15 @@ def last_event(path):
                 if markers.search(line):
                     row = json.loads(line)
                     if row['type']=='event_msg':
-                        return row['payload']['type']
+                        data=row['payload']
+                        if tid and data['type']=='task_started' and data.get('turn_id'):
+                            with closing(db('thread_history_1.sqlite')) as history:
+                                state=history.execute(
+                                    'select turn_id,status,completed_at from thread_turns where thread_id=? order by rollout_ordinal desc limit 1',
+                                    (tid,)).fetchone()
+                            if state and state[0]==data['turn_id'] and state[1]=='failed' and state[2]:
+                                return 'turn_failed'
+                        return data['type']
     raise ValueError('无法识别任务事件')
 
 def snapshot():
@@ -63,7 +71,7 @@ def scan():
                     raise ValueError('未识别会话 '+tid[:13])
                 warm += 1
                 continue
-            if last_event(row[0]) not in ('task_complete','turn_aborted'):
+            if last_event(row[0],tid) not in ('task_complete','turn_aborted','turn_failed'):
                 busy.append(tid[:13])
     if snapshot()!=ids: raise ValueError('会话列表变化')
     return busy, idle(), warm
