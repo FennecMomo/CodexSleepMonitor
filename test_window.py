@@ -7,13 +7,15 @@ from PySide6.QtGui import QEnterEvent
 app=a.QApplication([])
 with tempfile.TemporaryDirectory() as temp:
     a.config=pathlib.Path(temp)/'interval.txt'
+    a.scope=pathlib.Path(temp)/'antigravity.json'
     a.policy=pathlib.Path(temp)/'policy.json'
     a.Watch.start=lambda self: setattr(self,'status','本地监控中，2 个活动会话')
     a.log=lambda msg: None
     hits=[]
+    a.shutdown=lambda: hits.append('shutdown')
     a.hibernate=lambda: hits.append(True)
     a.idle=lambda: 601
-    a.scan=lambda: (['busy'],601,0)
+    a.scan=lambda *_: (['busy'],601,0)
     w=a.Window()
     w.setAttribute(Qt.WA_DontShowOnScreen); w.show()
     w.timer.timeout.connect(w.tick)
@@ -37,7 +39,7 @@ with tempfile.TemporaryDirectory() as temp:
     QTest.qWait(1500)
     assert w.clock.text().startswith('19:')
     shot('on')
-    for b in (w.answer,w.errors,w.minus,w.plus,w.now,w.toggle,w.logs):
+    for b in (w.ag,w.off_btn,w.sleep_btn,w.answer,w.errors,w.minus,w.plus,w.now,w.toggle,w.logs):
         QTest.mouseMove(b,b.rect().center())
         pos=QPointF(b.rect().center())
         app.sendEvent(b,QEnterEvent(pos,pos,pos))
@@ -50,6 +52,14 @@ with tempfile.TemporaryDirectory() as temp:
         QTest.mouseMove(w,QPoint(5,5))
         app.sendEvent(b,QEvent(QEvent.Leave))
         assert not b.isDown() and not b.underMouse()
+    w.off_btn.click()
+    w.ag.click()
+    wait()
+    assert w.off_btn.isChecked() and not w.sleep_btn.isChecked()
+    shot('shutdown')
+    w.sleep_btn.click()
+    w.ag.click()
+    wait()
     w.answer.click()
     w.errors.click()
     shot('changed')
@@ -67,24 +77,31 @@ with tempfile.TemporaryDirectory() as temp:
     w.interval.setValue(1440)
     assert not w.plus.isEnabled()
     w.interval.setValue(2)
-    a.scan=lambda: ([],599,0)
+    a.scan=lambda *_: ([],599,0)
     w.now.click()
     wait()
     assert not w.confirm
-    a.scan=lambda: ([],601,0)
+    a.scan=lambda *_: ([],601,0)
     w.deadline=0; w.tick()
     wait()
     assert w.confirm
     shot('confirm')
-    a.scan=lambda: (['new'],601,0)
+    a.scan=lambda *_: (['new'],601,0)
     w.deadline=0; w.tick()
     wait()
     assert not hits and not w.confirm
-    a.scan=lambda: ([],601,0)
+    a.scan=lambda *_: ([],601,0)
     for _ in range(2):
         w.deadline=0; w.tick()
         wait()
     assert hits==[True] and not w.running
+    w.off_btn.click()
+    w.toggle.click()
+    wait()
+    assert w.confirm and '关机' in w.caption.text()
+    w.deadline=0; w.tick()
+    wait()
+    assert hits==[True,'shutdown'] and not w.running and w.sleep_btn.isChecked()
     w.toggle.click()
     w.toggle.click()
     assert not w.running and w.pending is None
@@ -96,7 +113,7 @@ with tempfile.TemporaryDirectory() as temp:
         if len(sys.argv)>1:
             w.menu.grab().save(str(pathlib.Path(sys.argv[1])/(title+'.png')))
     preview('disabled')
-    a.scan=lambda: (['busy'],0,0)
+    a.scan=lambda *_: (['busy'],0,0)
     w.run_action.trigger()
     wait()
     assert w.check_action.isEnabled()

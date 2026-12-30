@@ -84,3 +84,12 @@ $exe = "$env:LOCALAPPDATA\Programs\CodexSleepMonitor\CodexSleepMonitor.exe"
 status 从同一用户的本地管道读取实时状态、检查次数 checkCount 和倒计时 remainingSeconds。lastCheck.pending 是上次检查的短 ID。check 未开启时仅查询一次，运行中会立即检查或等待当前检查。stop 保留程序，exit 退出。config 不启动监控，间隔为 1 至 1440 分钟，reply 可选 auto（自主判断）、defer（暂缓）、off（不回答）。只更新指定字段。脚本可用 --output 指向新文件接收 JSON。
 
 办公室资源库条目 94269fac05444568abb599b83751f08b 的 v2 对应 1.1.0.0。已验证打包版命令、隔离升级、旧 Skill 迁移、服务器回下载和本机更新登记。跨设备与自动重开待测。
+
+## 1.2.0.0 本轮关机和反重力监控
+
+窗口「本轮完成后」可选休眠或关机。默认休眠，选择关机仅适用于本轮。停止后恢复休眠。切换动作会取消正在等待的复查并重新计时。两种动作均需任务结束、键鼠空闲 10 分钟且 30 秒后复查通过。不主动强制关闭应用，请先保存工作。
+
+- start --action shutdown 选择本轮关机，start --action hibernate 选择休眠。Skill 对应 -PowerAction。status 的 action 字段显示所选动作。
+- 「同时监控 Antigravity」默认关闭，可用 config --antigravity true 或 false 设置并保存，start 也接受此参数。Skill 对应 -Antigravity。只读取本机运行中的 Antigravity 桌面和 agy CLI 默认目录里的 conversation_summaries.db 状态字段，不自动回复或停止其任务。AG: 前缀标记待处理记录。
+- 进程变化、读库异常、未结束或等待中的任务会推迟操作。未启动的应用不计入。依赖进程名称和本地记录刷新，不支持远程、自定义数据目录或未落盘任务。
+- 已核对本机两份历史数据库。test_power.py 和 test_window.py 用模拟数据和模拟电源调用检查状态分支。待实测 Antigravity 活动任务、暂停及结束时的同步延迟，未实际关机。首次使用可用 check 对照真实任务。

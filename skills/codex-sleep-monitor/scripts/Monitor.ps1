@@ -3,6 +3,8 @@
 param(
     [ValidateSet('status','start','check','config','stop','exit','open','tray')]
     [string]$Action='status',
+    [ValidateSet('hibernate','shutdown')][string]$PowerAction,
+    [ValidateSet('true','false')][string]$Antigravity,
     [ValidateRange(1,1440)][int]$Interval,
     [ValidateSet('auto','defer','off')][string]$Reply,
     [ValidateSet('true','false')][string]$StopOnError
@@ -18,6 +20,8 @@ if(!(Test-Path -LiteralPath $exe) -or [version](Get-Item -LiteralPath $exe).Vers
     throw '请先启动 CodexSleepMonitor.exe 1.1.0.0 或更新版本。'
 }
 $cmd=@($Action.ToLowerInvariant())
+if($PowerAction){$cmd+=@('--action',$PowerAction.ToLowerInvariant())}
+if($Antigravity){$cmd+=@('--antigravity',$Antigravity.ToLowerInvariant())}
 if($Interval){$cmd+=@('--interval',"$Interval")}
 if($Reply){$cmd+=@('--reply',$Reply.ToLowerInvariant())}
 if($StopOnError){$cmd+=@('--stop-on-error',$StopOnError.ToLowerInvariant())}

@@ -14,12 +14,12 @@ from Updates import VERSION, atomic
 
 PIPE = 'CodexSleepMonitor-'+hashlib.sha256(str(base).lower().encode()).hexdigest()[:24]
 MODES = ('defer','auto','off')
-HELP = 'status [--json] | start [--interval 1..1440] | check | config [--interval N] [--reply defer|auto|off] [--stop-on-error true|false] | stop | exit | open | tray'
+HELP = 'status [--json] | start [--interval 1..1440] [--action hibernate|shutdown] [--antigravity true|false] | check | config [--interval N] [--antigravity true|false] [--reply defer|auto|off] [--stop-on-error true|false] | stop | exit | open | tray'
 
 
 def parse(args):
     command,*rest=args
-    allowed={'config':{'--reply','--interval','--stop-on-error'},'start':{'--interval'},
+    allowed={'config':{'--reply','--interval','--stop-on-error','--antigravity'},'start':{'--interval','--action','--antigravity'},
              'status':set(),'stop':set(),'exit':set(),'check':set()}
     if command not in allowed or len(rest)%2:
         raise ValueError(HELP)
@@ -31,14 +31,17 @@ def parse(args):
             raise ValueError('interval: 1..1440')
         if k=='--reply' and v not in MODES:
             raise ValueError('reply: defer|auto|off')
-        if k=='--stop-on-error' and v not in ('true','false'):
-            raise ValueError('stop-on-error: true|false')
+        if k=='--action' and v not in ('hibernate','shutdown'):
+            raise ValueError('action: hibernate|shutdown')
+        if k in ('--antigravity','--stop-on-error') and v not in ('true','false'):
+            raise ValueError(k+' true|false')
         options[k]=v
     return command,options
 
 
 def snapshot(w,live):
     return dict(ok=True,version=VERSION,state=('running' if w.running else 'stopped') if live else 'closed',
+        action='shutdown' if w.off_btn.isChecked() else 'hibernate',antigravity=w.ag.isChecked(),
         intervalMinutes=w.interval.value(),reply=MODES[w.mode],stopOnError=w.errors.isChecked(),
         checkCount=int(w.count.text()),checking=w.pending is not None,
         remainingSeconds=max(0,math.ceil(w.deadline-time.monotonic())) if w.running else None,
@@ -60,6 +63,12 @@ def execute(w,args,live):
             w.errors.setChecked(errors)
             w.control()
             w.policy_labels()
+    if '--antigravity' in opts:
+        enabled=opts['--antigravity']=='true'
+        atomic(base/'antigravity.json',enabled)
+        w.ag.setChecked(enabled)
+    if '--action' in opts:
+        (w.off_btn if opts['--action']=='shutdown' else w.sleep_btn).setChecked(True)
     if command=='start' and not w.running:
         w.switch()
     if command in ('stop','exit'):
@@ -72,7 +81,7 @@ def execute(w,args,live):
             if w.pending is None:
                 w.manual()
             return None
-        busy,secs,warm=scan()
+        busy,secs,warm=scan(w.ag.isChecked())
         return dict(snapshot(w,live),check=dict(pending=busy,idleSeconds=secs,preloaded=warm))
     return snapshot(w,live)
 

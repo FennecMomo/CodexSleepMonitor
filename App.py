@@ -3,12 +3,13 @@ from Guard import Watch
 from PySide6.QtWidgets import QSystemTrayIcon, QMenu
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QPen
 from concurrent.futures import ThreadPoolExecutor
-from Monitor import C, kernel, name, base, time, sys, os, scan, log, logfile, hibernate, idle
+from Monitor import C, kernel, name, base, time, sys, os, scan, log, logfile, hibernate, shutdown, idle
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QVBoxLayout,
     QHBoxLayout, QPushButton, QSpinBox, QFrame, QProgressBar)
 
 config = base/'interval.txt'
+scope = base/'antigravity.json'
 policy = base/'policy.json'
 style = """
 QWidget {color:#203850;font: 15px "Microsoft YaHei UI"}
@@ -85,6 +86,19 @@ class Window(QWidget):
             button.setFixedWidth(40)
             button.clicked.connect(fn)
         row(layout,label('检查间隔'),None,self.minus,self.interval,self.plus,label('分钟'))
+        self.sleep_btn=QPushButton('休眠',checkable=True,checked=True)
+        self.off_btn=QPushButton('关机',checkable=True)
+        for button in (self.sleep_btn,self.off_btn):
+            button.setAutoExclusive(True)
+            button.setMinimumWidth(85)
+        self.off_btn.toggled.connect(self.power_changed)
+        row(layout,label('本轮完成后'),None,self.sleep_btn,self.off_btn)
+        self.ag=QPushButton(checkable=True)
+        try: self.ag.setChecked(json.loads(scope.read_text()) is True)
+        except (OSError,ValueError): pass
+        self.ag.setText('已开启' if self.ag.isChecked() else '未开启')
+        self.ag.toggled.connect(self.scope_changed)
+        row(layout,label('同时监控 Antigravity'),None,self.ag)
         self.watch=None
         try:
             mode,errors=json.loads(policy.read_text())
@@ -127,13 +141,30 @@ class Window(QWidget):
         self.controls()
         self.setFixedSize(max(440,self.sizeHint().width()),self.sizeHint().height())
 
+    def action_label(self):
+        return '关机' if self.off_btn.isChecked() else '休眠'
+
+    def power_changed(self):
+        if self.running:
+            self.schedule()
+            log('本轮完成后'+self.action_label())
+        self.info.setText('键鼠空闲满 10 分钟且无任务时，复查后'+self.action_label())
+        self.update_tray()
+
+    def scope_changed(self,enabled):
+        self.ag.setText('已开启' if enabled else '未开启')
+        if self.running:
+            self.manual()
+        try: scope.write_text(json.dumps(enabled))
+        except OSError: self.info.setText('监控范围未能保存')
+
     def policy_labels(self):
         self.answer.setText(('暂缓，后续处理','你自己看着办','不自动回复')[self.mode]+'  ⇄')
         self.errors.setText('自动停止' if self.errors.isChecked() else '不停止')
         self.link_status()
 
     def link_status(self):
-        text=self.watch.status if self.watch else ('会话控制已关闭' if self.mode==2 and not self.errors.isChecked() else '开启后自动检查本机 Codex 会话')
+        text=self.watch.status if self.watch else ('会话控制已关闭' if self.mode==2 and not self.errors.isChecked() else '开启后自动检查本机任务')
         if text!=self.link.text():
             self.link.setText(text)
             if self.watch: log(text)
@@ -177,7 +208,7 @@ class Window(QWidget):
         self.confirm=confirm
         self.span=30 if confirm else self.interval.value()*60
         self.deadline=time.monotonic()+self.span
-        self.caption.setText('距离休眠复查' if confirm else '距离下次检查')
+        self.caption.setText('距离'+self.action_label()+'复查' if confirm else '距离下次检查')
         self.status.setText('等待复查' if confirm else '监控中')
         self.render()
         self.update_tray()
@@ -202,7 +233,8 @@ class Window(QWidget):
             self.caption.setText('距离下次检查')
             self.clock.setText('--:--')
             self.bar.setValue(0)
-            self.info.setText('本轮已结束，不会自动休眠')
+            self.sleep_btn.setChecked(True)
+            self.info.setText('本轮已结束，不会执行电源操作')
         self.controls()
         log('开启监控' if self.running else '监控结束')
 
@@ -211,7 +243,7 @@ class Window(QWidget):
         self.begin()
 
     def begin(self):
-        self.pending=self.pool.submit(scan)
+        self.pending=self.pool.submit(scan,self.ag.isChecked())
         self.status.setText('检查中')
         self.controls()
 
@@ -229,12 +261,17 @@ class Window(QWidget):
             busy,secs,warm=job.result()
             self.last_check=dict(at=time.strftime('%Y-%m-%d %H:%M:%S'),pending=busy,idleSeconds=secs,preloaded=warm)
             self.busy.setText(f'待处理会话   {len(busy)}')
-            self.info.setText(f'键鼠空闲 {secs//60} 分 {secs%60:02} 秒　·　休眠要求 10 分钟')
+            ag_count=sum(x.startswith('AG:') for x in busy)
+            extra=f' · AG {ag_count}' if self.ag.isChecked() else ''
+            self.info.setText(f'键鼠空闲 {secs//60} 分 {secs%60:02} 秒 · {self.action_label()}需 10 分钟{extra}')
             log(f'第 {self.count.text()} 次，待处理 {len(busy)} 个 {" ".join(busy)}，输入空闲 {secs} 秒')
             ready=not busy and secs>=600
             if ready and self.confirm and idle()>=600:
-                log('复查通过，准备休眠')
-                hibernate()
+                log('复查通过，准备'+self.action_label())
+                if self.off_btn.isChecked():
+                    shutdown()
+                else:
+                    hibernate()
                 self.switch()
             else:
                 self.schedule(ready)
@@ -242,7 +279,7 @@ class Window(QWidget):
             self.last_check=dict(error=str(e))
             self.schedule()
             self.busy.setText('待处理会话   未知')
-            self.info.setText('本次检查或休眠失败，已跳过。请查看日志')
+            self.info.setText('Antigravity 状态未知，已跳过本次操作' if 'Antigravity' in str(e) else f'本次检查或{self.action_label()}失败，已跳过。请查看日志')
             log(str(e))
 
     def install_tray(self):
@@ -304,7 +341,7 @@ class Window(QWidget):
         self.check_action.setEnabled(self.now.isEnabled())
         tip=f'Codex 自动休眠 · {self.status.text()}\n本轮检查 {self.count.text()} 次'
         if self.running:
-            tip+=f'\n{self.caption.text()} {self.clock.text()}'
+            tip+=f'\n本轮完成后{self.action_label()} · {self.caption.text()} {self.clock.text()}'
             tip+='\n'+self.link.text()
         if self.tray.toolTip()!=tip:
             self.tray.setToolTip(tip)

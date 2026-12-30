@@ -57,7 +57,7 @@ def last_event(path,tid=None):
 def snapshot():
     return {p.stem for p in locks.iterdir() if p.name.endswith('.lock') and p.name!='.coordination.lock'}
 
-def scan():
+def scan(antigravity=False):
     ids = snapshot()
     busy = []
     warm = 0
@@ -77,8 +77,19 @@ def scan():
             if last_event(row[0],tid) not in ('task_complete','turn_aborted','turn_failed'):
                 busy.append(tid[:13])
     if snapshot()!=ids: raise ValueError('会话列表变化')
+    if antigravity:
+        import Antigravity
+        try:
+            busy.extend(Antigravity.check())
+        except Exception as exc:
+            raise RuntimeError('Antigravity 会话状态无法确认') from exc
     return busy, idle(), warm
 
 def hibernate():
     subprocess.run([os.path.join(os.environ['SystemRoot'],'System32','shutdown.exe'),'/h'],
+                   creationflags=subprocess.CREATE_NO_WINDOW,check=True)
+
+
+def shutdown():
+    subprocess.run([os.path.join(os.environ['SystemRoot'],'System32','shutdown.exe'),'/s','/t','0'],
                    creationflags=subprocess.CREATE_NO_WINDOW,check=True)
