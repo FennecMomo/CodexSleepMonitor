@@ -2,7 +2,10 @@ import ctypes as C, datetime, json, os, pathlib, sqlite3, subprocess, sys, time,
 from contextlib import closing
 
 Path = pathlib.Path
-base = Path(__file__).resolve().parent
+assets = Path(__file__).resolve().parent
+base = (Path(os.environ['LOCALAPPDATA'])/'CodexSleepMonitor'
+        if getattr(sys,'frozen',False) else assets)
+base.mkdir(parents=True,exist_ok=True)
 home = Path.home()/'.codex'
 locks = home/'thread-writer-locks'
 kernel = C.WinDLL('kernel32', use_last_error=True)

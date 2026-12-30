@@ -10,13 +10,13 @@ import time
 from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
-from Monitor import base, db, log, idle
+from Monitor import assets, base, db, log, idle
 from Sessions import Session, advance, records, unique
 
 answers = ('暂缓这个问题，等后续处理。请继续其他不依赖此问题的工作。','你自己看着办','')
 gate = threading.Lock()
 hidden = dict(creationflags=subprocess.CREATE_NO_WINDOW)
-worker = base/'tools/Control-Codex.ps1'
+worker = assets/'tools/Control-Codex.ps1'
 
 
 @lru_cache

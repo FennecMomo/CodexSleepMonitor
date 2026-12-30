@@ -1,6 +1,17 @@
 # Codex 自动休眠
 
-Windows 单用户工具。使用 Python 3.14 创建虚拟环境后运行以下 PowerShell 命令。
+## Windows x64 发行版
+
+下载办公室资源库中的「Codex 自动休眠」，将 ZIP 解压到本人可写的固定目录，保持 CodexSleepMonitor.exe 文件名不变。直接双击打开设置，点击「开始监控」才会开始本轮。单 EXE 已内置 Python、Qt 和控制脚本。需要本机正常启动的 Codex 及 PowerShell 7。关闭监控窗口会继续在托盘运行。结束全部进程请用托盘「退出程序」。
+
+- 可用参数为 start（开启）、stop（仅停止）和 tray（仅驻留）。首次使用默认间隔 20 分钟，问题回复默认暂缓。分享前应提醒使用者，开启监控会根据设置回答普通问题、停止异常任务，全部结束并空闲满足条件后会请求 Windows 休眠。
+- 发行版将用户选项、日志、去重记录和更新状态存入 %LOCALAPPDATA%\CodexSleepMonitor。源码运行仍使用工程目录。更新不会覆盖个人资料。
+- 资源管理器运行时自动登记至「下载 → 软件更新」。识别当前用户可见的唯一同名资源与标准文件名，按服务器身份和条目 ID 固定来源。多来源重名时不自动绑定。未安装、离线或登记失败不影响监控，未登记时每 5 分钟重试。登记后由资源管理器按其策略检查、下载，退出程序后才允许更新。安装不会关闭运行中的监控。
+- 管理命令 --rm-enroll 无界面登记，--rm-status 在本机日志记录更新状态。--rm-update 由资源管理器交接。校验安装目录、实例、目标版本、Ed25519 发布签名及 EXE 哈希。升级后独立启动新版自检，异常时回退。更新包签名不是 Windows Authenticode 签名。
+
+## 源码运行
+
+使用 Python 3.14 创建虚拟环境后运行以下 PowerShell 命令。
 
 ```powershell
 python -m venv .venv
@@ -44,3 +55,13 @@ python -m venv .venv
 - 待测：锁屏和最小化叠加、窗口切换与用户并发作答、折叠或虚拟化侧栏、多题同卡、真实网络连续重试和会话错误、桌面升级、实际休眠和唤醒。若 UIA 无法识别，请查看监控日志。旧工具 tools/Test-CodexUia.ps1 默认 Inspect 可只读检查窗口控件，其他模式仅供获准的专用测试会话复验。
 
 运行 .venv/Scripts/python test_guard.py 检查会话读取、拒绝条件和控制调度。运行 .venv/Scripts/python test_window.py 检查窗口及模拟休眠。
+
+## 构建及签名
+
+安装 requirements.txt 和 requirements-build.txt 后，运行 `.venv/Scripts/python build.py 1.0.0.0`。在 work 下按版本生成单文件程序和包含程序、update.json、update.sig 的资源管理器安装 ZIP。验证通过后把最新版放入 dist。版本必须为递增的四段数字，后续包须追加到原资源条目。用 `.venv/Scripts/python test_update.py 旧版EXE路径 新版ZIP路径` 验证拒绝无效签名、运行锁及安装后自检。
+
+publisher.pub 固定更新公钥。私钥受 Windows 当前用户 DPAPI 保护，位于 %LOCALAPPDATA%\CodexSleepMonitor\publisher，必须妥善保留。不可上传私钥，不能用新密钥覆盖已有公钥，否则已发布的客户端无法验证升级。
+
+### 首版验证
+
+1.0.0.0 的 Windows x64 单文件版已完成窗口自检、单实例转发、托盘启动及本机安装文件哈希核对。隔离目录内用模拟更新中心交接请求从 0.9.0.0 升至正式包，验证了签名错误拒绝、应用占用返回 busy、正常替换和新进程启动。实际安装路径已与本机资源管理器软件中心通信。正式服务器下发新版本、跨设备更新及安装后自动重开仍待验证。

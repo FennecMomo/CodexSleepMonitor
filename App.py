@@ -322,7 +322,7 @@ class Window(QWidget):
             self.stop()
             event.accept()
 
-if __name__=='__main__':
+def main():
     app=QApplication(sys.argv)
     event=C.c_void_p(kernel.CreateEventW(None,True,False,name))
     exists=C.get_last_error()==183
@@ -337,6 +337,15 @@ if __name__=='__main__':
     else:
         show=C.c_void_p(kernel.CreateEventW(None,False,False,name+'Show'))
         start=C.c_void_p(kernel.CreateEventW(None,False,False,name+'Start'))
+        if getattr(sys,'frozen',False):
+            import threading, Updates
+            if not Updates.claim():
+                return
+            try:
+                Updates.cleanup()
+            except Exception as exc:
+                log('清理上次安装缓存失败 '+type(exc).__name__)
+            threading.Thread(target=Updates.background,daemon=True).start()
         win=Window()
         win.install_tray()
         def poll():
@@ -354,3 +363,7 @@ if __name__=='__main__':
             win.show()
         if 'start' in sys.argv: win.switch()
         sys.exit(app.exec())
+
+
+if __name__=='__main__':
+    main()
