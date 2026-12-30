@@ -132,7 +132,7 @@ class Window(QWidget):
         self.link_status()
 
     def link_status(self):
-        text=self.watch.status if self.watch else ('会话控制已关闭' if self.mode==2 and not self.errors.isChecked() else '会话控制需连接实时 Codex')
+        text=self.watch.status if self.watch else ('会话控制已关闭' if self.mode==2 and not self.errors.isChecked() else '开启后自动检查本机 Codex 会话')
         if text!=self.link.text():
             self.link.setText(text)
             if self.watch: log(text)
@@ -350,6 +350,7 @@ if __name__=='__main__':
                 if request and not win.running: win.switch()
         win.timer.timeout.connect(poll)
         win.timer.timeout.connect(win.tick)
-        win.show()
+        if 'tray' not in sys.argv or not QSystemTrayIcon.isSystemTrayAvailable():
+            win.show()
         if 'start' in sys.argv: win.switch()
         sys.exit(app.exec())

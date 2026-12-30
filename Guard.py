@@ -1,86 +1,98 @@
-"""只控制本机共享 App Server 已加载的活动轮次。"""
-import ctypes
+"""普通启动的 Codex。只在存在候选操作时启动有时限的 UIA 工作进程。"""
+import ctypes as C
 import json
 import os
-import re
+import shutil
 import sqlite3
+import subprocess
 import threading
 import time
-import uuid
-from pathlib import Path
 from contextlib import closing
-import psutil
-from websockets.sync.client import connect
-from Monitor import home, base, db, log, snapshot
+from functools import lru_cache
+from pathlib import Path
+from Monitor import base, db, log, idle
+from Sessions import Session, advance, records, unique
 
-descriptor = Path(os.environ['LOCALAPPDATA'])/'FurtherAgent/CodexShared/desktop.json'
 answers = ('暂缓这个问题，等后续处理。请继续其他不依赖此问题的工作。','你自己看着办','')
-sensitive = re.compile(r'授权|审批|批准|密码|密钥|验证码|凭据|支付|转账|删除|覆盖|发布|permission|approv|password|secret|token|credential|payment|delete',re.I)
-retry = re.compile(r'retrying response stream turn_id=([\w-]+) request=Sampling retries=(\d+) max_retries=5 ')
+gate = threading.Lock()
+hidden = dict(creationflags=subprocess.CREATE_NO_WINDOW)
+worker = base/'tools/Control-Codex.ps1'
 
 
-def endpoint():
-    if not descriptor.is_file():
+@lru_cache
+def shell():
+    # 从桌面快捷方式启动时，Codex 内置的 pwsh 可能不在 PATH。
+    path = shutil.which('pwsh.exe')
+    if path:
+        return path
+    ps = Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
+    location = subprocess.check_output([str(ps), '-NoProfile','-NonInteractive','-Command',
+        '(Get-AppxPackage OpenAI.CodexPrimaryRuntime* | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation'],
+        timeout=10, **hidden).decode('mbcs').strip()
+    path = Path(location)/'dependencies/native/powershell/pwsh.exe'
+    if not location or not path.is_file():
+        raise FileNotFoundError('pwsh')
+    return str(path)
+
+
+def locked():
+    # WTSINFOEXW Level=1，首个联合体从 8 字节边界开始。
+    api = C.windll.wtsapi32
+    ptr, size = C.c_void_p(), C.c_uint()
+    if not api.WTSQuerySessionInformationW(None,-1,25,C.byref(ptr),C.byref(size)):
         return None
-    d=json.loads(descriptor.read_text('utf-8-sig'))
-    if Path(d['home']).resolve()!=home.resolve():
-        return None
-    for k in ('server','desktop'):
-        proc=psutil.Process(d[k])
-        if abs(proc.create_time()-(d[k+'Time']-621355968000000000)/1e7)>.001:
+    try:
+        if size.value < 20 or C.c_uint.from_address(ptr.value).value != 1:
             return None
-        if k=='server' and proc.name().lower()!='codex.exe':
-            return None
-        session=ctypes.c_ulong()
-        current=ctypes.c_ulong()
-        for pid,out in [(proc.pid,session),(os.getpid(),current)]:
-            if not ctypes.windll.kernel32.ProcessIdToSessionId(pid,ctypes.byref(out)):
-                return None
-        if session.value!=current.value:
-            return None
-    port=int(d['port'])
-    if 1024<=port<=65535:
-        return f'ws://127.0.0.1:{port}'
+        flag = C.c_int.from_address(ptr.value+16).value
+        return {0:True,1:False}.get(flag)
+    finally:
+        api.WTSFreeMemory(ptr)
 
 
-def ordinary(q):
-    return (not q.get('isSecret') and bool(q.get('question') or q.get('title'))
-            and not sensitive.search(json.dumps(q,ensure_ascii=False)))
+def input_stamp():
+    info = (C.c_uint32*2)(8,0)
+    if not C.windll.user32.GetLastInputInfo(C.byref(info)):
+        raise C.WinError()
+    return info[1]
 
 
-def pending(items):
-    # 只处理最后一次用户输入之后仍未回答的问题。
-    for item in reversed(items):
-        if item['type'] in ('userMessage','steeringUserMessage'):
-            return
-        if item['type']=='agentMessage' and item.get('questions') and item.get('id'):
-            yield item
-
-
-def advance(count,body,turn):
-    match=retry.search(body)
-    if not match or match[1]!=turn:
-        return count
-    if not re.search(r'error_kind="(?:stream|timeout|request_timeout)"',body):
-        return 0
-    n=int(match[2])
-    return count+1 if n==count%5+1 else int(n==1)
+def dispatch(spec, permit):
+    cmd = [shell(),'-NoProfile','-NonInteractive','-File',str(worker)]
+    traces = []
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, encoding='utf-8', **hidden) as proc:
+        timer = threading.Timer(30,proc.kill)
+        timer.daemon = True
+        timer.start()
+        try:
+            print(json.dumps(spec,ensure_ascii=True),file=proc.stdin,flush=True)
+            for raw in proc.stdout:
+                step = raw.strip()
+                if step in ('navigate','write','commit','restore','verify-stop','retry-stop'):
+                    print('ok' if permit(step) else 'no',file=proc.stdin,flush=True)
+                elif step.isascii() and len(step)<80:
+                    traces.append(step)
+            if proc.wait()!=0:
+                traces.append('worker-error')
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+    return traces
 
 
 class Watch:
     def __init__(self,mode,stop_errors):
-        self.mode=mode
-        self.stop_errors=stop_errors
-        self.cancel=threading.Event()
-        self.status='正在连接共享服务'
-        self.seen=set()
-        self.active={}
-        self.requests={}
-        self.count={}
-        self.failed=set()
-        self.cursor=None
-        self.seq=0
-        self.progress={}
+        self.mode = mode
+        self.stop_errors = stop_errors
+        self.cancel = threading.Event()
+        self.status = '正在检查本地会话'
+        self.sessions = {}
+        self.cursor = None
+        self.delay = {}
+        self.seen = set()
+        self.typed = set()
 
     def start(self):
         threading.Thread(target=self.run,daemon=True).start()
@@ -88,167 +100,136 @@ class Watch:
     def run(self):
         while not self.cancel.is_set():
             try:
-                url=endpoint()
-                if not url:
-                    self.status='未连接共享服务，仅监控休眠'
-                else:
-                    with connect(url,proxy=None,open_timeout=4,close_timeout=1,max_size=32<<20) as ws:
-                        self.session(ws)
+                self.inspect()
             except Exception as exc:
-                if not self.cancel.is_set():
-                    self.status='共享连接异常，稍后重试'
-                    log('会话控制连接异常 '+type(exc).__name__)
-            self.cancel.wait(10)
-
-    def send(self,msg):
-        if self.cancel.is_set():
-            raise InterruptedError()
-        self.ws.send(json.dumps(msg,ensure_ascii=False))
-
-    def rpc(self,method,**params):
-        self.seq+=1
-        self.send(dict(id=self.seq,method=method,params=params))
-        until=time.monotonic()+8
-        while not self.cancel.is_set():
-            msg=json.loads(self.ws.recv(timeout=max(0,until-time.monotonic())))
-            if 'method' in msg:
-                self.notice(msg)
-            elif msg.get('id')==self.seq:
-                if 'error' in msg:
-                    raise RuntimeError(method)
-                return msg['result']
-        raise InterruptedError()
-
-    def notice(self,msg):
-        p=msg.get('params') or {}
-        method=msg['method']
-        tid=p.get('threadId')
-        if method=='serverRequest/resolved':
-            self.requests.pop((tid,p['requestId']),None)
-            return
-        if tid not in self.active:
-            return
-        if method=='turn/completed':
-            if p['turn']['id']==self.active[tid]:
-                self.active.pop(tid)
-            return
-        turn=p.get('turnId')
-        if not turn or self.active[tid]!=turn:
-            return
-        if method=='error' and p.get('willRetry') is False:
-            self.failed.add((tid,turn))
-        elif method=='item/tool/requestUserInput' and 'id' in msg:
-            self.requests[tid,msg['id']]=p
-        elif method in ('item/agentMessage/delta','item/completed','item/started'):
-            if self.count.get(turn):
-                self.count[turn]=0
-            self.progress[turn]=time.time_ns()
+                error = type(exc).__name__
+                if error not in self.seen:
+                    log('会话控制检查失败 '+error)
+                    self.seen.add(error)
+                self.status = '会话控制暂不可用，稍后重试'
+            self.cancel.wait(5)
 
     def retries(self):
         with closing(db('logs_2.sqlite')) as con:
-            top=con.execute('select max(id) from logs').fetchone()[0] or 0
+            top = con.execute('select max(id) from logs').fetchone()[0] or 0
             if self.cursor is not None:
                 for tid,ts,ns,body in con.execute(
                     "select thread_id,ts,ts_nanos,feedback_log_body from logs where id>? and id<=? and target='codex_core::responses_retry' order by id",
                     (self.cursor,top)):
-                    turn=self.active.get(tid)
-                    if turn and ts*10**9+ns>self.progress.get(turn,0):
-                        self.count[turn]=advance(self.count.get(turn,0),body,turn)
-            self.cursor=top
+                    s = self.sessions.get(tid)
+                    if s and ts*10**9+ns > s.progress and s.turn and not s.ended:
+                        s.count = advance(s.count,body,s.turn)
+            self.cursor = top
+
+    def inspect(self):
+        found = {}
+        rows = list(records())
+        present = {tid for tid,_,_ in rows}
+        self.sessions = {tid:s for tid,s in self.sessions.items() if tid in present}
+        for tid,path,title in rows:
+            s = self.sessions.get(tid)
+            if s is None or s.path != Path(path):
+                s = self.sessions[tid] = Session(tid,path)
+            try:
+                if s.refresh():
+                    found[tid] = title
+            except (OSError, ValueError):
+                continue
+        if self.stop_errors:
+            self.retries()
+        self.status = f'本地监控中，{len(found)} 个活动会话'
+        for tid,title in found.items():
+            if self.cancel.is_set():
+                return
+            s = self.sessions[tid]
+            if self.stop_errors and (s.fatal or s.count>=15):
+                self.perform(s,title,None)
+            elif answers[self.mode]:
+                for key in list(s.questions):
+                    self.perform(s,title,key)
 
     def reserve(self,key):
-        # 按题目或轮次去重，不保存问题正文。回执不确定时不重发。
-        if self.cancel.is_set() or key in self.seen:
-            return False
         with closing(sqlite3.connect(base/'actions.sqlite')) as con:
             con.execute('create table if not exists sent(k text primary key)')
-            added=con.execute('insert or ignore into sent values(?)',(key,)).rowcount
+            added = con.execute('insert or ignore into sent values(?)',(key,)).rowcount
             con.commit()
         self.seen.add(key)
         return bool(added)
 
-    def handle(self,tid,turn):
-        key=tid,turn['id']
-        if self.active.get(tid)!=key[1] or turn['status']!='inProgress':
+    def perform(self,s,title,item):
+        turn = s.turn
+        key = f'{turn}:{item[0]}:{item[1]}' if item else 'stop:'+turn
+        if self.cancel.is_set() or key in self.seen or self.delay.get(key,0)>time.monotonic():
             return
-        fatal=key in self.failed or bool(turn.get('error'))
-        if self.stop_errors and (fatal or self.count.get(key[1],0)>=15):
-            if self.reserve('stop:'+key[1]):
-                self.rpc('turn/interrupt',threadId=tid,turnId=key[1])
-                log(tid[:13]+(' 会话错误，已请求停止' if fatal else ' 三组重试耗尽，已请求停止'))
+        self.delay[key] = time.monotonic()+30
+        # 重启或切换策略后也不再次向已提交的问题写入草稿。
+        if (base/'actions.sqlite').exists():
+            with closing(sqlite3.connect(base/'actions.sqlite')) as con:
+                if con.execute("select 1 from sqlite_master where type='table' and name='sent'").fetchone() and con.execute(
+                        'select 1 from sent where k=?',(key,)).fetchone():
+                    self.seen.add(key)
+                    return
+        if idle()<10 and not locked():
+            self.status = '检测到键鼠操作，稍后处理'
+            self.delay.pop(key,None)
             return
-        reply=answers[self.mode]
-        if not reply: return
-        for (thread,rid),p in list(self.requests.items()):
-            if thread!=tid or p['turnId']!=key[1]: continue
-            qs=p['questions']
-            if qs and all(ordinary(q) for q in qs) and self.reserve(key[1]+':'+p['itemId']):
-                self.send(dict(id=rid,result={'answers':{q['id']:{'answers':[reply]} for q in qs}}))
-                log(tid[:13]+' 已提交普通问题回复')
+        q = s.questions.get(item) if item else ''
+        if item and not q:
             return
-        for item in pending(turn.get('items',[])):
-            qs=item['questions']
-            if not all(ordinary(q) for q in qs) or not self.reserve(key[1]+':'+item['id']):
-                continue
-            replies=[dict(questionItemId=json.dumps(['request_user_input_async',item['id'],i],separators=(',',':')),
-                          question=q['title'],answer=reply) for i,q in enumerate(qs)]
-            text='<send_user_message_question_reply>\n'+json.dumps(replies,ensure_ascii=False)+'\n</send_user_message_question_reply>'
-            self.rpc('turn/steer',threadId=tid,expectedTurnId=key[1],clientUserMessageId=str(uuid.uuid4()),
-                     input=[dict(type='text',text=text,text_elements=[])])
-            log(tid[:13]+' 已提交异步问题回复')
+        spec = dict(resume=key in self.typed, title=title, question=q, answer=answers[self.mode],
+                    anchors=[q] if item else s.anchors)
+        if (not spec['anchors'] or not unique(s.tid,title,s.path)
+                or (item and list(s.questions.values()).count(q)!=1)):
+            self.status = '会话标识不明确，已跳过'
             return
+        was_locked = locked()
+        stamp = input_stamp()
+        def permit(stage):
+            # 仅停止允许再试一次。先给落盘和窗口刷新留时间，再核对原轮次。
+            if stage=='verify-stop':
+                if item or key not in self.seen:
+                    return False
+                for _ in range(16):
+                    if self.cancel.wait(.4) or not s.refresh() or s.turn!=turn:
+                        return False
+            if locked() != was_locked or (not was_locked and stamp != input_stamp()):
+                return False
+            if stage=='restore':
+                return True
+            if self.cancel.is_set() or not unique(s.tid,title,s.path):
+                return False
+            if not s.refresh() or s.turn != turn:
+                return False
+            if item:
+                if s.questions.get(item)!=q or not answers[self.mode]:
+                    return False
+            elif not self.stop_errors or not (s.fatal or s.count>=15):
+                return False
+            if stage=='retry-stop':
+                return not item and key in self.seen and self.reserve(key+':retry')
+            if stage=='commit':
+                return self.reserve(key)
+            return True
 
-    def session(self,ws):
-        self.ws=ws
-        self.active.clear()
-        self.requests.clear()
-        self.failed.clear()
-        self.progress={}
-        self.count.clear()
-        self.cursor=None
-        self.retries()
-        subscribed=set()
-        self.rpc('initialize',clientInfo=dict(name='codex_sleep_monitor',version='1.0'),capabilities=dict(experimentalApi=True))
-        self.send(dict(method='initialized'))
-        while not self.cancel.is_set():
-            loaded=set()
-            cursor=None
-            while True:
-                page=self.rpc('thread/loaded/list',cursor=cursor,limit=100)
-                loaded.update(page['data'])
-                cursor=page.get('nextCursor')
-                if not cursor: break
-            current=set()
-            skipped=0
-            local=snapshot()
-            for tid in loaded & local:
-                try:
-                    meta=self.rpc('thread/read',threadId=tid,includeTurns=False)['thread']
-                    if meta['id']!=tid or meta['status']['type']!='active': continue
-                    page=self.rpc('thread/turns/list',threadId=tid,limit=1,sortDirection='desc',itemsView='summary',deferImages=True)
-                    if not page['data']: continue
-                    turn=page['data'][0]
-                    if turn['status']!='inProgress' or not turn.get('id'): continue
-                    current.add(tid)
-                    self.active[tid]=turn['id']
-                    if tid not in subscribed:
-                        self.rpc('thread/resume',threadId=tid,excludeTurns=True)
-                        subscribed.add(tid)
-                    self.retries()
-                    self.handle(tid,turn)
-                except RuntimeError as exc:
-                    skipped+=1
-                    note=(tid,str(exc))
-                    if note not in self.seen:
-                        log(f'{tid[:13]} 控制请求失败 {exc}')
-                        self.seen.add(note)
-            for tid in subscribed-current:
-                self.active.pop(tid,None)
-                self.rpc('thread/unsubscribe',threadId=tid)
-                subscribed.remove(tid)
-            self.status=f'共享已连接，跟踪 {len(current)} 个活动会话'
-            if skipped: self.status+=f'，跳过 {skipped} 个'
-            until=time.monotonic()+5
-            while time.monotonic()<until and not self.cancel.is_set():
-                try: self.notice(json.loads(ws.recv(timeout=.4)))
-                except TimeoutError: pass
+        with gate:
+            if not permit('navigate'):
+                return
+            traces = dispatch(spec,permit)
+            if 'typed' in traces:
+                self.typed.add(key)
+        action = '回复' if item else ('会话错误停止' if s.fatal else '三组重试停止')
+        log(f'{s.tid[:13]} {action} 锁屏={locked()} '+', '.join(traces))
+        if 'invoked' not in traces and key not in self.seen:
+            self.status = '控件或会话未确认，已跳过'
+            return
+        for _ in range(15):
+            self.cancel.wait(.3)
+            s.refresh()
+            if self.cancel.is_set() or s.turn!=turn:
+                break
+            if (s.receipts.get(item)==spec['answer'] if item else s.ended=='turn_aborted'):
+                log(f'{s.tid[:13]} 已确认{action}')
+                self.status = '已确认'+action
+                return
+        log(f'{s.tid[:13]} {action}未确认，不重复执行')
+        self.status = '操作未确认，请检查日志'

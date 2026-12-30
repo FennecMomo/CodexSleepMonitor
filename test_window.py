@@ -8,7 +8,7 @@ app=a.QApplication([])
 with tempfile.TemporaryDirectory() as temp:
     a.config=pathlib.Path(temp)/'interval.txt'
     a.policy=pathlib.Path(temp)/'policy.json'
-    a.Watch.start=lambda self: setattr(self,'status','未连接共享服务，仅监控休眠')
+    a.Watch.start=lambda self: setattr(self,'status','本地监控中，2 个活动会话')
     a.log=lambda msg: None
     hits=[]
     a.hibernate=lambda: hits.append(True)
