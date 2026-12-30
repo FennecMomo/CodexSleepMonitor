@@ -1,0 +1,215 @@
+import math
+from concurrent.futures import ThreadPoolExecutor
+from Monitor import C, kernel, name, base, time, sys, os, scan, log, logfile, hibernate, idle
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QVBoxLayout,
+    QHBoxLayout, QPushButton, QSpinBox, QFrame, QProgressBar)
+
+config = base/'interval.txt'
+style = """
+QWidget {color:#203850;font: 15px "Microsoft YaHei UI"}
+QWidget#window {background:qlineargradient(x2:0.4,y2:1,stop:0 #fafcff,stop:1 #e6eff5)}
+QFrame#hero {border-radius:16px;background:qlineargradient(x2:1,y2:0.5,stop:0 #122b49,stop:1 #145e68)}
+#hero QLabel {color:#c6e6eb}
+#hero #clock {font:bold 46px Consolas;color:white}
+#hero #count {font:bold 34px Consolas;color:white}
+#title {font:bold 20px "Microsoft YaHei UI"}
+#status {color:#08685d;font-weight:bold}
+QProgressBar {border:none;background:rgba(255,255,255,35);border-radius:2px}
+QProgressBar::chunk {background:qlineargradient(x2:1,stop:0 #43ccbc,stop:1 #a2f8d0);border-radius:2px}
+QPushButton,QSpinBox {border:1px solid #c1d2df;border-radius:8px;padding:7px 11px;
+background:qlineargradient(y2:1,stop:0 white,stop:1 #e6eff7)}
+QPushButton:hover,QSpinBox:hover,QSpinBox:focus {border-color:#16857d;background:qlineargradient(y2:1,stop:0 white,stop:1 #d3f4ec)}
+QPushButton:pressed {background:qlineargradient(y2:1,stop:0 #bbd9da,stop:1 #e1f4f3)}
+QPushButton:disabled {color:#8296a6;background:qlineargradient(y2:1,stop:0 #eef2f6,stop:1 #e4e9ef)}
+#primary {color:white;border-color:#10736c;background:qlineargradient(y2:1,stop:0 #13877c,stop:1 #09665f)}
+#primary:hover {background:qlineargradient(y2:1,stop:0 #1b9c8d,stop:1 #08766b)}
+#primary:pressed {background:qlineargradient(y2:1,stop:0 #064e4a,stop:1 #117269)}
+"""
+
+class Window(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle('Codex 自动休眠')
+        self.setObjectName('window')
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.setStyleSheet(style)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22,20,22,22)
+        layout.setSpacing(16)
+        def label(text,key=''):
+            w=QLabel(text)
+            w.setObjectName(key)
+            return w
+        def row(parent,*widgets):
+            line=QHBoxLayout()
+            parent.addLayout(line)
+            for w in widgets:
+                if w is None: line.addStretch()
+                else: line.addWidget(w)
+        self.status=label('未开启','status')
+        row(layout,label('Codex 自动休眠','title'),None,self.status)
+        hero=QFrame(objectName='hero')
+        layout.addWidget(hero)
+        box=QVBoxLayout(hero)
+        box.setContentsMargins(20,16,20,18)
+        self.caption=label('距离下次检查')
+        row(box,self.caption,None,label('本轮检查次数'))
+        self.clock=label('--:--','clock')
+        self.count=label('0','count')
+        row(box,self.clock,None,self.count)
+        self.bar=QProgressBar(textVisible=False)
+        self.bar.setFixedHeight(5)
+        self.bar.setValue(0)
+        box.addWidget(self.bar)
+        self.interval=QSpinBox()
+        self.interval.setRange(1,1440)
+        self.interval.setButtonSymbols(QSpinBox.NoButtons)
+        self.interval.setAlignment(Qt.AlignCenter)
+        self.interval.setFixedWidth(86)
+        self.interval.setKeyboardTracking(False)
+        try: minutes=int(config.read_text())
+        except (ValueError,OSError): minutes=20
+        self.interval.setValue(minutes)
+        self.interval.valueChanged.connect(self.change)
+        self.minus=QPushButton('−')
+        self.plus=QPushButton('+')
+        for button,fn in [(self.minus,self.interval.stepDown),(self.plus,self.interval.stepUp)]:
+            button.setFixedWidth(40)
+            button.clicked.connect(fn)
+        row(layout,label('检查间隔'),None,self.minus,self.interval,self.plus,label('分钟'))
+        self.last=label('上次检查   —')
+        self.busy=label('待处理会话   —')
+        row(layout,self.last,None,self.busy)
+        self.info=label('键鼠空闲满 10 分钟且无任务时，复查后休眠')
+        layout.addWidget(self.info)
+        self.logs=QPushButton('查看日志')
+        self.logs.clicked.connect(self.show_log)
+        self.now=QPushButton('立即检查')
+        self.now.clicked.connect(self.manual)
+        self.toggle=QPushButton('开始监控',objectName='primary')
+        self.toggle.clicked.connect(self.switch)
+        row(layout,self.logs,self.now,self.toggle)
+        self.running=self.confirm=False
+        self.pending=None
+        self.pool=ThreadPoolExecutor(1)
+        self.timer=QTimer(self)
+
+        self.timer.start(200)
+        self.controls()
+        self.setFixedSize(max(440,self.sizeHint().width()),self.sizeHint().height())
+
+    def show_log(self):
+        logfile.touch()
+        os.startfile(logfile)
+
+    def controls(self):
+        self.minus.setEnabled(self.interval.value()>1)
+        self.plus.setEnabled(self.interval.value()<1440)
+        self.now.setEnabled(self.running and self.pending is None)
+
+    def change(self,n):
+        self.controls()
+        if self.running: self.schedule()
+        try: config.write_text(str(n))
+        except OSError: self.info.setText('间隔已更改，但无法保存到文件')
+
+    def schedule(self,confirm=False):
+        self.confirm=confirm
+        self.span=30 if confirm else self.interval.value()*60
+        self.deadline=time.monotonic()+self.span
+        self.caption.setText('距离休眠复查' if confirm else '距离下次检查')
+        self.status.setText('等待复查' if confirm else '监控中')
+        self.render()
+
+    def render(self):
+        left=max(0,math.ceil(self.deadline-time.monotonic()))
+        self.clock.setText(f'{left//60:02}:{left%60:02}')
+        self.bar.setValue(int(100*(self.span-left)/self.span))
+        return left
+
+    def switch(self):
+        self.running=not self.running
+        self.toggle.setText('停止监控' if self.running else '开始监控')
+        if self.running:
+            self.count.setText('0')
+            self.manual()
+        else:
+            self.pending=None
+            self.status.setText('已停止')
+            self.caption.setText('距离下次检查')
+            self.clock.setText('--:--')
+            self.bar.setValue(0)
+            self.info.setText('本轮已结束，不会自动休眠')
+        self.controls()
+        log('开启监控' if self.running else '监控结束')
+
+    def manual(self):
+        self.schedule()
+        self.begin()
+
+    def begin(self):
+        self.pending=self.pool.submit(scan)
+        self.status.setText('检查中')
+        self.controls()
+
+    def tick(self):
+        if not self.running: return
+        if self.pending is None:
+            if not self.render(): self.begin()
+            return
+        if not self.pending.done(): return
+        job,self.pending=self.pending,None
+        self.controls()
+        self.last.setText(time.strftime('上次检查   %H:%M:%S'))
+        self.count.setText(str(int(self.count.text())+1))
+        try:
+            busy,secs,warm=job.result()
+            self.busy.setText(f'待处理会话   {len(busy)}')
+            self.info.setText(f'键鼠空闲 {secs//60} 分 {secs%60:02} 秒　·　休眠要求 10 分钟')
+            log(f'第 {self.count.text()} 次，待处理 {len(busy)} 个 {" ".join(busy)}，输入空闲 {secs} 秒')
+            ready=not busy and secs>=600
+            if ready and self.confirm and idle()>=600:
+                log('复查通过，准备休眠')
+                hibernate()
+                self.switch()
+            else:
+                self.schedule(ready)
+        except Exception as e:
+            self.schedule()
+            self.busy.setText('待处理会话   未知')
+            self.info.setText('本次检查或休眠失败，已跳过。请查看日志')
+            log(str(e))
+
+    def closeEvent(self,event):
+        if self.running: self.switch()
+        event.accept()
+
+if __name__=='__main__':
+    app=QApplication(sys.argv)
+    event=C.c_void_p(kernel.CreateEventW(None,True,False,name))
+    exists=C.get_last_error()==183
+    if not event: raise C.WinError()
+    if 'stop' in sys.argv:
+        if exists: kernel.SetEvent(event)
+        else: C.windll.user32.MessageBoxW(None,'当前未开启监控','Codex 自动休眠',64)
+    elif exists:
+
+        handle=C.c_void_p(kernel.CreateEventW(None,False,False,name+('Start' if 'start' in sys.argv else 'Show')))
+        kernel.SetEvent(handle)
+    else:
+        show=C.c_void_p(kernel.CreateEventW(None,False,False,name+'Show'))
+        start=C.c_void_p(kernel.CreateEventW(None,False,False,name+'Start'))
+        win=Window()
+        def poll():
+            if kernel.WaitForSingleObject(event,0)==0: win.close()
+            request=kernel.WaitForSingleObject(start,0)==0
+            if request or kernel.WaitForSingleObject(show,0)==0:
+                win.showNormal()
+                win.activateWindow()
+                if request and not win.running: win.switch()
+        win.timer.timeout.connect(poll)
+        win.timer.timeout.connect(win.tick)
+        win.show()
+        if 'start' in sys.argv: win.switch()
+        sys.exit(app.exec())

@@ -1,0 +1,82 @@
+import os, tempfile, pathlib, sys
+
+import App as a
+from PySide6.QtTest import QTest
+from PySide6.QtCore import Qt, QPoint, QEvent, QPointF
+from PySide6.QtGui import QEnterEvent
+app=a.QApplication([])
+with tempfile.TemporaryDirectory() as temp:
+    a.config=pathlib.Path(temp)/'interval.txt'
+    a.log=lambda msg: None
+    hits=[]
+    a.hibernate=lambda: hits.append(True)
+    a.idle=lambda: 601
+    a.scan=lambda: (['busy'],601,0)
+    w=a.Window()
+    w.setAttribute(Qt.WA_DontShowOnScreen); w.show()
+    w.timer.timeout.connect(w.tick)
+    def wait():
+        for _ in range(40):
+            QTest.qWait(50)
+            if w.pending is None: return
+        raise AssertionError('scan timeout')
+    def shot(name):
+        app.processEvents()
+        if len(sys.argv)>1:
+            w.grab().save(str(pathlib.Path(sys.argv[1])/(name+'.png')))
+    shot('off')
+    assert not w.now.isEnabled()
+    w.toggle.click()
+    wait()
+    assert w.count.text()=='1'
+    w.plus.click()
+    assert a.config.read_text()=='21'
+    w.minus.click()
+    QTest.qWait(1200)
+    assert w.clock.text().startswith('19:')
+    shot('on')
+    for b in (w.minus,w.plus,w.now,w.toggle,w.logs):
+        QTest.mouseMove(b,b.rect().center())
+        pos=QPointF(b.rect().center())
+        app.sendEvent(b,QEnterEvent(pos,pos,pos))
+        assert b.underMouse()
+        shot(b.text()+'hover')
+        QTest.mousePress(b,Qt.LeftButton)
+        assert b.isDown()
+        shot(b.text()+'press')
+        QTest.mouseRelease(b,Qt.LeftButton,pos=QPoint(-5,-5))
+        QTest.mouseMove(w,QPoint(5,5))
+        app.sendEvent(b,QEvent(QEvent.Leave))
+        assert not b.isDown() and not b.underMouse()
+    w.interval.setFocus()
+    w.interval.selectAll()
+    QTest.keyClicks(w.interval,'1')
+    QTest.keyClick(w.interval,Qt.Key_Return)
+    assert not w.minus.isEnabled()
+    w.interval.setValue(1440)
+    assert not w.plus.isEnabled()
+    w.interval.setValue(2)
+    a.scan=lambda: ([],599,0)
+    w.now.click()
+    wait()
+    assert not w.confirm
+    a.scan=lambda: ([],601,0)
+    w.deadline=0; w.tick()
+    wait()
+    assert w.confirm
+    shot('confirm')
+    a.scan=lambda: (['new'],601,0)
+    w.deadline=0; w.tick()
+    wait()
+    assert not hits and not w.confirm
+    a.scan=lambda: ([],601,0)
+    for _ in range(2):
+        w.deadline=0; w.tick()
+        wait()
+    assert hits==[True] and not w.running
+    w.toggle.click()
+    w.toggle.click()
+    assert not w.running and w.pending is None
+    w.close()
+    second=a.Window(); assert second.interval.value()==2
+    print('PASS')
