@@ -1,4 +1,6 @@
 import math
+from PySide6.QtWidgets import QSystemTrayIcon, QMenu
+from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QPen
 from concurrent.futures import ThreadPoolExecutor
 from Monitor import C, kernel, name, base, time, sys, os, scan, log, logfile, hibernate, idle
 from PySide6.QtCore import Qt, QTimer
@@ -107,6 +109,7 @@ class Window(QWidget):
         self.minus.setEnabled(self.interval.value()>1)
         self.plus.setEnabled(self.interval.value()<1440)
         self.now.setEnabled(self.running and self.pending is None)
+        self.update_tray()
 
     def change(self,n):
         self.controls()
@@ -121,6 +124,7 @@ class Window(QWidget):
         self.caption.setText('距离休眠复查' if confirm else '距离下次检查')
         self.status.setText('等待复查' if confirm else '监控中')
         self.render()
+        self.update_tray()
 
     def render(self):
         left=max(0,math.ceil(self.deadline-time.monotonic()))
@@ -181,9 +185,85 @@ class Window(QWidget):
             self.info.setText('本次检查或休眠失败，已跳过。请查看日志')
             log(str(e))
 
-    def closeEvent(self,event):
+    def install_tray(self):
+        self.tray=QSystemTrayIcon(self)
+        self.icons={}
+        for active,color in [(False,'#657487'),(True,'#008969')]:
+            pix=QPixmap(64,64)
+            pix.fill(Qt.transparent)
+            painter=QPainter(pix)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setBrush(QColor(color))
+            painter.setPen(QPen(Qt.white,4))
+            painter.drawEllipse(3,3,58,58)
+            painter.setPen(QPen(Qt.white,6,Qt.SolidLine,Qt.RoundCap))
+            if active:
+                painter.drawLine(32,15,32,32)
+                painter.drawLine(32,32,44,39)
+            else:
+                for x in (24,40):
+                    painter.drawLine(x,21,x,43)
+            painter.end()
+            self.icons[active]=QIcon(pix)
+        self.menu=QMenu(self)
+        self.menu.setStyleSheet("""
+            QMenu {background:qlineargradient(y2:1,stop:0 #fcfeff,stop:1 #e6eff5);
+                   padding:5px;border:1px solid #b5c8d6}
+            QMenu::item {padding:7px 28px 7px 14px;border-radius:5px}
+            QMenu::item:selected {background:qlineargradient(y2:1,stop:0 #14887c,stop:1 #09665f);color:white}
+            QMenu::item:disabled {color:#8296a6}
+            QMenu::separator {height:1px;background:#bfd0d9;margin:4px}
+        """)
+        self.menu.addAction('显示窗口',self.restore)
+        self.check_action=self.menu.addAction('立即检查',self.manual)
+        self.run_action=self.menu.addAction('开始监控',self.switch)
+        self.menu.addSeparator()
+        self.menu.addAction('退出程序',self.exit_app)
+        self.tray.setContextMenu(self.menu)
+        self.tray.activated.connect(self.activate_tray)
+        self.update_tray()
+        self.tray.show()
+        self.timer.timeout.connect(self.update_tray)
+
+    def activate_tray(self,reason):
+        if reason==QSystemTrayIcon.DoubleClick:
+            self.restore()
+
+    def restore(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def update_tray(self):
+        if not hasattr(self,'tray'): return
+        icon=self.icons[self.running]
+        if self.tray.icon().cacheKey()!=icon.cacheKey():
+            self.tray.setIcon(icon)
+            self.setWindowIcon(icon)
+        self.run_action.setText(self.toggle.text())
+        self.check_action.setEnabled(self.now.isEnabled())
+        tip=f'Codex 自动休眠 · {self.status.text()}\n本轮检查 {self.count.text()} 次'
+        if self.running:
+            tip+=f'\n{self.caption.text()} {self.clock.text()}'
+        if self.tray.toolTip()!=tip:
+            self.tray.setToolTip(tip)
+
+    def stop(self):
         if self.running: self.switch()
-        event.accept()
+
+    def exit_app(self):
+        self.timer.stop()
+        self.stop()
+        self.tray.hide()
+        QApplication.quit()
+
+    def closeEvent(self,event):
+        if hasattr(self,'tray') and self.tray.isVisible() and QSystemTrayIcon.isSystemTrayAvailable():
+            event.ignore()
+            self.hide()
+        else:
+            self.stop()
+            event.accept()
 
 if __name__=='__main__':
     app=QApplication(sys.argv)
@@ -201,12 +281,15 @@ if __name__=='__main__':
         show=C.c_void_p(kernel.CreateEventW(None,False,False,name+'Show'))
         start=C.c_void_p(kernel.CreateEventW(None,False,False,name+'Start'))
         win=Window()
+        win.install_tray()
         def poll():
-            if kernel.WaitForSingleObject(event,0)==0: win.close()
+            if kernel.WaitForSingleObject(event,0)==0:
+                kernel.ResetEvent(event)
+                win.stop()
+                return
             request=kernel.WaitForSingleObject(start,0)==0
             if request or kernel.WaitForSingleObject(show,0)==0:
-                win.showNormal()
-                win.activateWindow()
+                win.restore()
                 if request and not win.running: win.switch()
         win.timer.timeout.connect(poll)
         win.timer.timeout.connect(win.tick)

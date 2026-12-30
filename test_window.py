@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as temp:
     w.plus.click()
     assert a.config.read_text()=='21'
     w.minus.click()
-    QTest.qWait(1200)
+    QTest.qWait(1500)
     assert w.clock.text().startswith('19:')
     shot('on')
     for b in (w.minus,w.plus,w.now,w.toggle,w.logs):
@@ -77,6 +77,41 @@ with tempfile.TemporaryDirectory() as temp:
     w.toggle.click()
     w.toggle.click()
     assert not w.running and w.pending is None
+    w.install_tray()
+    assert w.tray.isVisible() and not w.check_action.isEnabled()
+    w.menu.setAttribute(Qt.WA_DontShowOnScreen)
+    w.menu.adjustSize()
+    def preview(title):
+        if len(sys.argv)>1:
+            w.menu.grab().save(str(pathlib.Path(sys.argv[1])/(title+'.png')))
+    preview('disabled')
+    a.scan=lambda: (['busy'],0,0)
+    w.run_action.trigger()
+    wait()
+    assert w.check_action.isEnabled()
     w.close()
+    assert not w.isVisible() and w.running
+    w.deadline=0
+    QTest.qWait(800)
+    assert w.count.text()=='2' and '2 次' in w.tray.toolTip()
+    w.tray.activated.emit(a.QSystemTrayIcon.DoubleClick)
+    assert w.isVisible() and w.running
+    w.close()
+    w.menu.actions()[0].trigger()
+    assert w.isVisible()
+    for i,action in enumerate(w.menu.actions()):
+        if not action.isSeparator():
+            QTest.mouseMove(w.menu,w.menu.actionGeometry(action).center())
+            w.menu.setActiveAction(action)
+            preview('menu'+str(i))
+    w.menu.setActiveAction(None)
+    w.check_action.trigger()
+    wait()
+    assert w.count.text()=='3'
+    w.run_action.trigger()
+    assert not w.running and not w.check_action.isEnabled()
     second=a.Window(); assert second.interval.value()==2
+    w.run_action.trigger()
+    w.menu.actions()[-1].trigger()
+    assert not w.running and not w.tray.isVisible()
     print('PASS')
