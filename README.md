@@ -58,7 +58,7 @@ python -m venv .venv
 
 ## 构建及签名
 
-安装 requirements.txt 和 requirements-build.txt 后，运行 `.venv/Scripts/python build.py 1.0.0.0`。在 work 下按版本生成单文件程序和包含程序、update.json、update.sig 的资源管理器安装 ZIP。验证通过后把最新版放入 dist。版本必须为递增的四段数字，后续包须追加到原资源条目。用 `.venv/Scripts/python test_update.py 旧版EXE路径 新版ZIP路径` 验证拒绝无效签名、运行锁及安装后自检。
+安装 requirements.txt 和 requirements-build.txt 后，运行 `.venv/Scripts/python build.py 1.1.0.0`。在 work 下按版本生成单文件程序和包含程序、update.json、update.sig 的资源管理器安装 ZIP。验证通过后把最新版放入 dist。版本必须为递增的四段数字，后续包须追加到原资源条目。用 `.venv/Scripts/python test_update.py 旧版EXE路径 新版ZIP路径` 验证拒绝无效签名、运行锁及安装后自检。
 
 publisher.pub 固定更新公钥。私钥受 Windows 当前用户 DPAPI 保护，位于 %LOCALAPPDATA%\CodexSleepMonitor\publisher，必须妥善保留。不可上传私钥，不能用新密钥覆盖已有公钥，否则已发布的客户端无法验证升级。
 
@@ -66,8 +66,21 @@ publisher.pub 固定更新公钥。私钥受 Windows 当前用户 DPAPI 保护�
 
 1.0.0.0 的 Windows x64 单文件版已完成窗口自检、单实例转发、托盘启动及本机安装文件哈希核对。隔离目录内用模拟更新中心交接请求从 0.9.0.0 升至正式包，验证了签名错误拒绝、应用占用返回 busy、正常替换和新进程启动。实际安装路径已与本机资源管理器软件中心通信。正式服务器下发新版本、跨设备更新及安装后自动重开仍待验证。
 
-## Codex Skill
+## 1.1.0.0 原生命令与 Skill
 
-工程中的 `skills/codex-sleep-monitor` 可复制到当前用户的 Codex skills 目录。Skill 使用本机安装版，无需 MCP。用 PowerShell 7 调用 `./skills/codex-sleep-monitor/scripts/Monitor.ps1 status` 查询状态。脚本也接受 start、stop、open 和 tray。status 由脚本根据进程和日志推断，lastCheck 是历史快照。新打开且尚未出现启停日志的窗口会显示 unknown。
+打开窗口、start 或 tray 时自动安装并更新 codex-sleep-monitor，优先使用 CODEX_HOME 下的 skills，否则使用 ~/.codex/skills。更新已知旧版和未修改的受管模板，保留手工修改和较新的版本。仅查询状态不会安装 Skill。新会话可以发现该技能。
 
-1.0.0.0 已在办公室资源库登记，条目 ID 为 `94269fac05444568abb599b83751f08b`。已核对下载哈希和本机更新中心登记。Skill 独立安装，未包含在该版 ZIP 内。
+```powershell
+$exe = "$env:LOCALAPPDATA\Programs\CodexSleepMonitor\CodexSleepMonitor.exe"
+& $exe status --json | ConvertFrom-Json
+& $exe start --interval 20 | ConvertFrom-Json
+& $exe check | ConvertFrom-Json
+& $exe config --reply auto --stop-on-error true | ConvertFrom-Json
+& $exe config --interval 10 | ConvertFrom-Json
+& $exe stop | ConvertFrom-Json
+& $exe exit | ConvertFrom-Json
+```
+
+status 从同一用户的本地管道读取实时状态、检查次数 checkCount 和倒计时 remainingSeconds。lastCheck.pending 是上次检查的短 ID。check 未开启时仅查询一次，运行中会立即检查或等待当前检查。stop 保留程序，exit 退出。config 不启动监控，间隔为 1 至 1440 分钟，reply 可选 auto（自主判断）、defer（暂缓）、off（不回答）。只更新指定字段。脚本可用 --output 指向新文件接收 JSON。
+
+办公室资源库条目 94269fac05444568abb599b83751f08b 的 v2 对应 1.1.0.0。已验证打包版命令、隔离升级、旧 Skill 迁移、服务器回下载和本机更新登记。跨设备与自动重开待测。

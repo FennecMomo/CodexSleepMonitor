@@ -82,6 +82,7 @@ def build(version,folder):
     subprocess.run([sys.executable,'-m','PyInstaller','--noconfirm','--windowed','--onefile',
         '--icon',str(icon),'--name',APP,'--distpath',str(folder),'--workpath',str(build_dir),'--specpath',str(build_dir),
         '--version-file',str(vf),'--add-data',str(ROOT/'tools/Control-Codex.ps1')+';tools',
+        '--add-data',str(ROOT/'skills/codex-sleep-monitor')+';skills/codex-sleep-monitor',
         '--log-level','WARN','--noupx',str(ROOT/'Launch.py')],check=True,cwd=ROOT)
     exe=folder/EXE
     if file_version(exe)!=version:

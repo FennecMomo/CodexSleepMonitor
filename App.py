@@ -116,6 +116,7 @@ class Window(QWidget):
         self.toggle=QPushButton('开始监控',objectName='primary')
         self.toggle.clicked.connect(self.switch)
         row(layout,self.logs,self.now,self.toggle)
+        self.last_check=None
         self.running=self.confirm=False
         self.pending=None
         self.pool=ThreadPoolExecutor(1)
@@ -192,6 +193,7 @@ class Window(QWidget):
         self.control()
         self.toggle.setText('停止监控' if self.running else '开始监控')
         if self.running:
+            self.last_check=None
             self.count.setText('0')
             self.manual()
         else:
@@ -225,6 +227,7 @@ class Window(QWidget):
         self.count.setText(str(int(self.count.text())+1))
         try:
             busy,secs,warm=job.result()
+            self.last_check=dict(at=time.strftime('%Y-%m-%d %H:%M:%S'),pending=busy,idleSeconds=secs,preloaded=warm)
             self.busy.setText(f'待处理会话   {len(busy)}')
             self.info.setText(f'键鼠空闲 {secs//60} 分 {secs%60:02} 秒　·　休眠要求 10 分钟')
             log(f'第 {self.count.text()} 次，待处理 {len(busy)} 个 {" ".join(busy)}，输入空闲 {secs} 秒')
@@ -236,6 +239,7 @@ class Window(QWidget):
             else:
                 self.schedule(ready)
         except Exception as e:
+            self.last_check=dict(error=str(e))
             self.schedule()
             self.busy.setText('待处理会话   未知')
             self.info.setText('本次检查或休眠失败，已跳过。请查看日志')
@@ -323,7 +327,11 @@ class Window(QWidget):
             event.accept()
 
 def main():
-    app=QApplication(sys.argv)
+    import Cli
+    app=QApplication([sys.argv[0]])
+    args=sys.argv[1:]
+    if args and args[0] not in ('tray','open','--host'):
+        sys.exit(Cli.run(args))
     event=C.c_void_p(kernel.CreateEventW(None,True,False,name))
     exists=C.get_last_error()==183
     if not event: raise C.WinError()
@@ -348,6 +356,7 @@ def main():
             threading.Thread(target=Updates.background,daemon=True).start()
         win=Window()
         win.install_tray()
+        win.command_server=Cli.listen(win)
         def poll():
             if kernel.WaitForSingleObject(event,0)==0:
                 kernel.ResetEvent(event)

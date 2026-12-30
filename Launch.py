@@ -5,6 +5,9 @@ from Monitor import log
 try:
     result = Updates.entry()
     if result is None:
+        if len(Updates.sys.argv)==1 or Updates.sys.argv[1] in ('start','tray','open','--host'):
+            from SkillSync import install
+            install()
         from App import main
         main()
     else:

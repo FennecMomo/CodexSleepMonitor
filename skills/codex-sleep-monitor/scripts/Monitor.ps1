@@ -1,76 +1,41 @@
 #requires -Version 7.0
 [CmdletBinding()]
-param([ValidateSet('status','start','stop','open','tray')][string]$Action='status')
+param(
+    [ValidateSet('status','start','check','config','stop','exit','open','tray')]
+    [string]$Action='status',
+    [ValidateRange(1,1440)][int]$Interval,
+    [ValidateSet('auto','defer','off')][string]$Reply,
+    [ValidateSet('true','false')][string]$StopOnError
+)
 $ErrorActionPreference='Stop'
 $exe=Join-Path $env:LOCALAPPDATA 'Programs/CodexSleepMonitor/CodexSleepMonitor.exe'
-$folder=Join-Path $env:LOCALAPPDATA 'CodexSleepMonitor'
-
-function Read-MonitorSnapshot {
-    $running=@(Get-Process -Name CodexSleepMonitor -ErrorAction SilentlyContinue |
-        Where-Object { $_.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId -and $_.Path -eq $exe } |
-        Sort-Object StartTime)
-    $state=if($running.Count){'unknown'}else{'closed'}
-    $last=$null
-    $minutes=20
-    $reply=0
-    $autoStop=$true
-    $log=Join-Path $folder '监控日志.txt'
-    if(Test-Path -LiteralPath $log){
-        foreach($line in Get-Content -LiteralPath $log -Encoding utf8 -Tail 500){
-            if($line -match '^(?<at>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (?<event>开启监控|监控结束)$'){
-                if($running.Count -and [datetime]::ParseExact($Matches.at,'yyyy-MM-dd HH:mm:ss',$null) -ge $running[0].StartTime.AddSeconds(-1)){
-                    $state=if($Matches.event -eq '开启监控'){'running'}else{'stopped'}
-                }
-                if($Matches.event -eq '开启监控'){$last=$null}
-            }elseif($line -match '^(.{19}) 第 (\d+) 次，待处理 (\d+) 个 .*输入空闲 (\d+) 秒$'){
-                $last=[ordered]@{at=$Matches[1];count=[int]$Matches[2];pending=[int]$Matches[3];idleSeconds=[int]$Matches[4]}
-            }
-        }
-    }
-    $path=Join-Path $folder 'interval.txt'
-    if(Test-Path -LiteralPath $path){
-        $n=0
-        if([int]::TryParse((Get-Content $path -Raw),[ref]$n)){$minutes=[Math]::Clamp($n,1,1440)}
-    }
-    $path=Join-Path $folder 'policy.json'
-    if(Test-Path -LiteralPath $path){
-        try{
-            $policy=Get-Content $path -Raw | ConvertFrom-Json
-            if($policy.Count -eq 2 -and $policy[0] -in 0,1,2 -and $policy[1] -is [bool]){
-                $reply=[int]$policy[0]
-                $autoStop=$policy[1]
-            }
-        }catch{$reply=0;$autoStop=$true}
-    }
-    [pscustomobject]@{
-        installed=Test-Path -LiteralPath $exe -PathType Leaf
-        state=$state
-        intervalMinutes=$minutes
-        reply=@('暂缓，后续处理','你自己看着办','不自动回复')[$reply]
-        stopOnError=$autoStop
-        lastCheck=$last
-    }
+$marker=Join-Path $PSScriptRoot '../.managed.json'
+if(Test-Path -LiteralPath $marker){
+    $saved=(Get-Content -LiteralPath $marker -Raw | ConvertFrom-Json).exe
+    if($saved -and (Split-Path $saved -Leaf) -eq 'CodexSleepMonitor.exe' -and (Test-Path -LiteralPath $saved -PathType Leaf)){$exe=$saved}
 }
-
-$result=Read-MonitorSnapshot
-if($Action -ne 'status'){
-    if(!$result.installed){throw "未找到安装版 $exe"}
-    $skip=($Action -eq 'stop' -and $result.state -in 'stopped','closed') -or
-          ($Action -eq 'start' -and $result.state -eq 'running') -or
-          ($Action -eq 'tray' -and $result.state -ne 'closed')
-    if(!$skip){
-        $params=@{FilePath=$exe;WorkingDirectory=Split-Path $exe;WindowStyle='Hidden'}
-        if($Action -ne 'open'){$params.ArgumentList=$Action.ToLowerInvariant()}
-        else{$params.WindowStyle='Normal'}
-        Start-Process @params
-        $until=[datetime]::UtcNow.AddSeconds(12)
-        do{
-            Start-Sleep -Milliseconds 500
-            $result=Read-MonitorSnapshot
-            if($Action -eq 'start' -and $result.state -eq 'running'){break}
-            if($Action -eq 'stop' -and $result.state -in 'closed','stopped'){break}
-            if($Action -in 'open','tray' -and $result.state -ne 'closed'){break}
-        }while([datetime]::UtcNow -lt $until)
-    }
+if(!(Test-Path -LiteralPath $exe) -or [version](Get-Item -LiteralPath $exe).VersionInfo.FileVersion -lt [version]'1.1.0.0'){
+    throw '请先启动 CodexSleepMonitor.exe 1.1.0.0 或更新版本。'
 }
-$result | ConvertTo-Json -Depth 3
+$cmd=@($Action.ToLowerInvariant())
+if($Interval){$cmd+=@('--interval',"$Interval")}
+if($Reply){$cmd+=@('--reply',$Reply.ToLowerInvariant())}
+if($StopOnError){$cmd+=@('--stop-on-error',$StopOnError.ToLowerInvariant())}
+if($Action -in 'open','tray'){
+    if($cmd.Count -gt 1){throw '打开窗口和托盘命令不接受配置参数'}
+    $style=if($Action -eq 'open'){'Normal'}else{'Hidden'}
+    Start-Process -FilePath $exe -ArgumentList $cmd -WindowStyle $style
+    return
+}
+$result=Join-Path ([IO.Path]::GetTempPath()) ("codex-sleep-"+[guid]::NewGuid().ToString('N')+'.json')
+try{
+    $cmd+=@('--json','--output',('"' + $result + '"'))
+    $proc=Start-Process -FilePath $exe -ArgumentList $cmd -WindowStyle Hidden -PassThru
+    if(!$proc.WaitForExit(50000)){throw '命令超时，请检查监控状态'}
+    $text=Get-Content -LiteralPath $result -Raw -Encoding utf8
+    $data=$text|ConvertFrom-Json
+    if(!$data.ok){throw $data.error}
+    $text
+}finally{
+    Remove-Item -LiteralPath $result -ErrorAction SilentlyContinue
+}
