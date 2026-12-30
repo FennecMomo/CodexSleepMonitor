@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex 自动休眠"
+  short_description: "控制本机 Codex 任务结束后的自动休眠，查看监控状态和检查记录"
+  default_prompt: "请使用 $codex-sleep-monitor 查看本机自动休眠监控状态。"

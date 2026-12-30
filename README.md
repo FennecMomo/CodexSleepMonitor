@@ -65,3 +65,9 @@ publisher.pub 固定更新公钥。私钥受 Windows 当前用户 DPAPI 保护�
 ### 首版验证
 
 1.0.0.0 的 Windows x64 单文件版已完成窗口自检、单实例转发、托盘启动及本机安装文件哈希核对。隔离目录内用模拟更新中心交接请求从 0.9.0.0 升至正式包，验证了签名错误拒绝、应用占用返回 busy、正常替换和新进程启动。实际安装路径已与本机资源管理器软件中心通信。正式服务器下发新版本、跨设备更新及安装后自动重开仍待验证。
+
+## Codex Skill
+
+工程中的 `skills/codex-sleep-monitor` 可复制到当前用户的 Codex skills 目录。Skill 使用本机安装版，无需 MCP。用 PowerShell 7 调用 `./skills/codex-sleep-monitor/scripts/Monitor.ps1 status` 查询状态。脚本也接受 start、stop、open 和 tray。status 由脚本根据进程和日志推断，lastCheck 是历史快照。新打开且尚未出现启停日志的窗口会显示 unknown。
+
+1.0.0.0 已在办公室资源库登记，条目 ID 为 `94269fac05444568abb599b83751f08b`。已核对下载哈希和本机更新中心登记。Skill 独立安装，未包含在该版 ZIP 内。
